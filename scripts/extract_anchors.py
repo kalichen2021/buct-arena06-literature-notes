@@ -7,12 +7,15 @@ these anchors when writing notes so every claim can point back to the paper.
 
 Usage:
     python extract_anchors.py --pdf paper.pdf --out reading_surface.json
+    python extract_anchors.py --pdf paper.pdf --out reading_surface.json --ocr
 
 Graceful degradation:
     * PyMuPDF (fitz) is the primary backend.
-    * If fitz is unavailable, falls back to pdfplumber.
-    * If both fail, emits {"ok": false, "error": ...} so the caller can fall
-      back to the runtime pdf-text-tool.
+    * Scanned/no-text pages are flagged in ``scanned_pages``; with ``--ocr``
+      they are rendered and recognized with pytesseract (requires the
+      tesseract binary), otherwise ``ocr.errors`` records the failure.
+    * If fitz is unavailable, raises ``pymupdf_unavailable`` so the caller can
+      fall back to the runtime pdf-text-tool.
 """
 
 import argparse

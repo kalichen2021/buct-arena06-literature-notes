@@ -28,9 +28,15 @@
 
 结论：`quote` 逐字回验机制能拦截“把转述或想象写成原文引用”的情况。
 
-## 三、仍存在的限制
+## 三、扫描件 OCR 路径
+
+`extract_anchors.py --ocr` 已实装：对 `scanned_pages` 逐页渲染（200 DPI）→ `pytesseract.image_to_data` → 按置信度过滤（<30 丢弃）→ OCR 词带 `ocr_confidence` 与坐标回填为阅读面区块；语言先试 `eng+chi_sim`，再回退 `eng`。
+
+本机无 `pytesseract`/tesseract，因此只验证了**显式失败路径**：对两页纯图像 PDF 运行 `--ocr`，输出 `ocr.errors = ["No module named 'pytesseract'"]`、`ocr.applied_pages = []`、`scanned_pages = [1,2]`、每页 0 个文本块——即“不伪造 OCR 结果、如实标记失败”。真实 OCR 识别质量需在有 tesseract 的运行时另行验证。
+
+## 四、仍存在的限制
 
 - 章节/图题/参考文献检测均为规则启发式，召回不保证 100%；这是辅助锚点，最终章节结构以模型阅读原文为准。
-- 扫描件、加密、权限受限文档在本机未测；`extract_anchors.py` 对加密与无文字层会显式报错，由 SKILL 的异常处理流程接管。
+- 扫描件/OCR 的真实识别质量本机未验证；`--ocr` 代码路径已就位，缺 tesseract 时显式失败并由运行时 `ocr-tool` 接管。
 - `validate_note.py` 只做**结构 + 锚点 + quote 回验**，不评判语义正确性；语义仍需模型依据原文判断。
 - 本地指标不能预测平台 3 个固定案例或人工评审的结果；本目录目前**未提交、未上传**。

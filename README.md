@@ -37,14 +37,16 @@ python scripts/validate_note.py --note /app/work/note.json --surface /app/work/r
 3. **来源回链**：每条论断强制 `source = {page, section, block, quote}`；`quote` 逐字来自原文，`validate_note.py` 把 quote 回验到阅读面页码文本，防止伪造出处。
 4. **双栏/中英文**：切栏用 x 像素覆盖率 + 中位数阈值；中文章节支持 `1 行人检测`、`1.1 基于…`、`第2章` 等格式；英文用编号 + Title Case + 功能词过滤避免把脚注当标题。
 5. **诚实标注**：未报告/无法判断/冲突分别进 `missing`/`uncertainty`/`conflicts`，不把缺项写成事实。
+6. **扫描件 OCR**：`extract_anchors.py --ocr` 对无文字层页面逐页渲染并调用 pytesseract，OCR 词带坐标/置信度回填成阅读面区块；缺 tesseract 时在 `ocr.errors` 显式失败并保留 `scanned_pages`，回退运行时 `ocr-tool`，不静默跳过。
 
 ## 依赖
 
 - Python 3.9+（标准库）。
 - `PyMuPDF`（可选）：阅读面提取。未安装时流程回退到运行时 `pdf-text-tool`，锚点退化为“页码 + 逐字引用”，仍可校验。
+- OCR（可选）：`pytesseract` + `Pillow` + 系统 tesseract 二进制，用于 `--ocr`；未安装时脚本显式报错并保留 `scanned_pages`，交由运行时 `ocr-tool`。
 
 ## 限制
 
 - `extract_anchors.py` 的章节检测是启发式的，可能漏检无编号 run-in 标题或误判脚注；因此 SKILL.md 要求 Agent 以原文为准补全章节，并用 `validate_note.py` 回验 quote。
-- 扫描件/无文字层依赖 OCR，锚点为页号 + OCR 文本，置信度低，必须标注。
+- 扫描件/无文字层依赖 OCR；`--ocr` 路径已实装（渲染 + pytesseract + 坐标回填），但本机无 tesseract，只验证了“显式失败、不伪造”的路径，未做真实识别质量验证。
 - 本 Skill 不联网、不调用外部 API；`quote` 逐字回验保证“找得回”，但不保证语义完全正确——语义判断仍需模型依据原文。

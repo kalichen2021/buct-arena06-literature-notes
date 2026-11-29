@@ -49,6 +49,8 @@ description: 把一篇科研论文转化为可检索、可比较、可回链原�
 
 ```bash
 python scripts/extract_anchors.py --pdf <paper.pdf> --out /app/work/reading_surface.json
+# 扫描件/无文字层时加 --ocr，逐页渲染 + pytesseract 识别并回填锚点：
+python scripts/extract_anchors.py --pdf <paper.pdf> --out /app/work/reading_surface.json --ocr --ocr-dpi 200
 ```
 
 `reading_surface.json` 含：`sections`（检测到的章节标题）、`figures_tables`（图/表编号与页码）、`references`（编号参考文献）、`pages[].blocks[].{id,page,kind,text,lines}`（按阅读顺序、带坐标与区块 id 的文本块）。
@@ -150,16 +152,16 @@ python scripts/validate_note.py --note /app/work/note.json --surface /app/work/r
 
 ## 7. 脚本与资源
 
-- `scripts/extract_anchors.py`：确定性阅读面提取（PyMuPDF；无 PyMuPDF 时回退 pdf-text-tool，见第 4 节第 1 步）。
+- `scripts/extract_anchors.py`：确定性阅读面提取（PyMuPDF）；`--ocr` 会对无文字层页面做 pytesseract 识别并回填锚点；无 PyMuPDF 时回退 pdf-text-tool（见第 4 节第 1 步）。
 - `scripts/validate_note.py`：结构与锚点校验（第 4 节第 6 步）。
 - `templates/note.example.json`、`templates/note.example.md`：**仅示意接口的示例**，不是正式案例结果。
-- 依赖：Python 3.9+、`PyMuPDF`（可选，见 `requirements.txt`）。无 PyMuPDF 也可运行流程，只是锚点改由 pdf-text-tool 生成。
+- 依赖：Python 3.9+、`PyMuPDF`（可选，见 `requirements.txt`）；`--ocr` 另需 `pytesseract` + `Pillow` + 系统 tesseract 二进制。无 PyMuPDF/无 tesseract 时流程仍可运行，只是锚点/OCR 由运行时工具提供。
 
 ## 8. 异常处理
 
 | 情况 | 处置 |
 |---|---|
-| 扫描件/无文字层 | `extract_anchors.py` 会列出 `scanned_pages`；改用 `pdf-render-tool` + `ocr-tool` 识别，锚点用页号 + OCR 文本，`confidence=low`，并在 `uncertainty` 注明 OCR |
+| 扫描件/无文字层 | `extract_anchors.py` 会列出 `scanned_pages`；加 `--ocr` 逐页渲染 + pytesseract 识别，OCR 词带 `ocr_confidence` 与坐标回填进阅读面，锚点用页号 + OCR 文本，`confidence=low`，并在 `uncertainty` 注明 OCR。若 pytesseract/tesseract 不可用，脚本在 `ocr.errors` 显式记录，再退回运行时 `pdf-render-tool` + `ocr-tool`；仍不可用则 `status=partial` + `missing=no_text_layer`，不编造正文 |
 | 加密 PDF | 尝试空密码打开；失败则 `status=unable`，`missing=encrypted_pdf` |
 | 权限受限/无法读取 | 不编造内容，`status=unable` + 原因 |
 | 双栏错序 | 以 `reading_surface.json` 的区块顺序为准（已按栏切分与排序）；关键引用再核对原文 |

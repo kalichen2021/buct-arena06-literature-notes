@@ -1,3 +1,6 @@
-# 可选依赖：阅读面提取器需要 PyMuPDF。
-# 未安装时，Skill 流程回退到运行时 pdf-text-tool，仍可产出带页码/引用的锚点。
+# 可选依赖：
+# - 阅读面提取：PyMuPDF（未安装时回退运行时 pdf-text-tool）
+# - 扫描件 OCR：pytesseract + Pillow，且需要系统 tesseract 二进制
 PyMuPDF>=1.22
+pytesseract>=0.3.10
+Pillow>=9.0

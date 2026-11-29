@@ -266,14 +266,91 @@ def classify(text, size, body_median, bold):
     return "other"
 
 
-def extract_fitz(path):
-    """Extract the reading surface with PyMuPDF."""
+def ocr_words_from_page(page, pno, dpi=200):
+    """Render a page and OCR it with pytesseract, returning positioned words.
+
+    Tries ``eng+chi_sim`` first so mixed-language papers work when the Chinese
+    language pack is installed, then falls back to ``eng``. Raises if
+    pytesseract or the tesseract binary is unavailable.
+    """
+    import pytesseract
+    from PIL import Image
+
+    pix = page.get_pixmap(dpi=dpi)
+    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    lang = "eng"
+    for candidate in ("eng+chi_sim", "eng"):
+        try:
+            data = pytesseract.image_to_data(
+                img, lang=candidate, output_type=pytesseract.Output.DICT)
+            lang = candidate
+            break
+        except Exception:
+            continue
+    else:
+        data = None
+    if not data:
+        raise RuntimeError("tesseract_ocr_failed")
+    scale_x = float(page.rect.width) / max(1, pix.width)
+    scale_y = float(page.rect.height) / max(1, pix.height)
+    words = []
+    n = len(data.get("text") or [])
+    for i in range(n):
+        t = (data["text"][i] or "").strip()
+        if not t:
+            continue
+        try:
+            conf = float(data["conf"][i])
+        except (TypeError, ValueError):
+            conf = -1.0
+        if conf >= 0 and conf < 30:
+            continue
+        x = float(data["left"][i]) * scale_x
+        y = float(data["top"][i]) * scale_y
+        w = float(data["width"][i]) * scale_x
+        h = float(data["height"][i]) * scale_y
+        words.append({
+            "text": t, "x0": round(x, 1), "top": round(y, 1),
+            "x1": round(x + w, 1), "bottom": round(y + h, 1),
+            "size": round(h, 2), "font": "ocr", "page": pno,
+            "ocr_confidence": round(conf, 1),
+            "ocr_block": data.get("block_num", [0] * n)[i],
+            "ocr_par": data.get("par_num", [0] * n)[i],
+            "ocr_line": data.get("line_num", [0] * n)[i],
+        })
+    return words, lang
+
+
+def ocr_words_to_blocks(ocr_words):
+    """Turn OCR words into the raw_blocks shape consumed by build_surface."""
+    groups = {}
+    for w in ocr_words:
+        key = (w.get("ocr_block"), w.get("ocr_par"), w.get("ocr_line"))
+        groups.setdefault(key, []).append(w)
+    blocks = []
+    for key in sorted(groups):
+        ws = sorted(groups[key], key=lambda w: w["x0"])
+        spans = [{
+            "text": w["text"],
+            "bbox": [w["x0"], w["top"], w["x1"], w["bottom"]],
+            "size": w["size"] or 10.0,
+            "font": "ocr",
+            "flags": 0,
+        } for w in ws]
+        blocks.append({"lines": [{"spans": spans}]})
+    return blocks
+
+
+def extract_fitz(path, use_ocr=False, ocr_dpi=200):
+    """Extract the reading surface with PyMuPDF, OCR-ing scanned pages."""
     doc = fitz.open(path)
     if doc.needs_pass:
         doc.close()
         raise RuntimeError("encrypted_pdf")
     pages = []
     scanned = []
+    ocr_applied = []
+    ocr_errors = []
     for pno, page in enumerate(doc, 1):
         raw = page.get_text("dict")
         words = []
@@ -283,16 +360,33 @@ def extract_fitz(path):
                     if (s.get("text") or "").strip():
                         words.append(word_dict(s, pno))
         text = norm(page.get_text("text"))
-        if not text.strip():
-            scanned.append(pno)
-        pages.append({
+        pg = {
             "page": pno, "width": round(float(page.rect.width), 1),
             "height": round(float(page.rect.height), 1),
             "words": words, "raw_blocks": raw.get("blocks", []),
-            "text": text,
-        })
+            "text": text, "ocr": False,
+        }
+        if not text.strip():
+            scanned.append(pno)
+            if use_ocr:
+                try:
+                    ows, lang = ocr_words_from_page(page, pno, ocr_dpi)
+                except Exception as e:
+                    ocr_errors.append(f"page {pno}: {e}")
+                    ows, lang = [], None
+                if ows:
+                    pg["words"] = ows
+                    pg["raw_blocks"] = ocr_words_to_blocks(ows)
+                    pg["text"] = norm(" ".join(w["text"] for w in ows))
+                    pg["ocr"] = True
+                    pg["ocr_language"] = lang
+                    ocr_applied.append(pno)
+                else:
+                    pg["ocr_unavailable"] = True
+        pages.append(pg)
     doc.close()
-    return pages, scanned
+    return pages, scanned, {"ocr_applied": ocr_applied,
+                            "ocr_errors": ocr_errors}
 
 
 def build_surface(pages):
@@ -391,15 +485,20 @@ def build_surface(pages):
     return out_pages, sections, figures_tables, references
 
 
-def run(pdf_path, out_path):
+def run(pdf_path, out_path, use_ocr=False, ocr_dpi=200):
     if fitz is None:
         raise RuntimeError("pymupdf_unavailable")
-    pages, scanned = extract_fitz(pdf_path)
+    pages, scanned, ocr_info = extract_fitz(pdf_path, use_ocr, ocr_dpi)
     out_pages, sections, figures_tables, references = build_surface(pages)
     result = {
         "ok": True,
         "source": {"path": pdf_path, "page_count": len(pages)},
         "scanned_pages": scanned,
+        "ocr": {
+            "requested": bool(use_ocr),
+            "applied_pages": ocr_info["ocr_applied"],
+            "errors": ocr_info["ocr_errors"],
+        },
         "sections": sections,
         "figures_tables": figures_tables,
         "references": references,
@@ -414,9 +513,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pdf", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--ocr", action="store_true",
+                    help="OCR scanned pages with pytesseract (requires tesseract)")
+    ap.add_argument("--ocr-dpi", type=int, default=200)
     args = ap.parse_args()
     try:
-        run(args.pdf, args.out)
+        run(args.pdf, args.out, use_ocr=args.ocr, ocr_dpi=args.ocr_dpi)
         print(json.dumps({"ok": True, "out": args.out}, ensure_ascii=False))
     except Exception as e:
         print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))

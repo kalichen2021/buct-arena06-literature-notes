@@ -1,0 +1,3 @@
+# 可选依赖：阅读面提取器需要 PyMuPDF。
+# 未安装时，Skill 流程回退到运行时 pdf-text-tool，仍可产出带页码/引用的锚点。
+PyMuPDF>=1.22

@@ -1,0 +1,102 @@
+{
+  "_note": "示意输出：仅用于说明接口与字段结构，不是任何真实论文的正式结果。",
+  "case_id": "example-case-000",
+  "status": "partial",
+  "note_format": "anchored-chapter-note",
+  "note_version": "1.0",
+  "language": "en",
+  "paper_card": {
+    "title": "Example Study of a Hypothetical Method",
+    "authors": ["A. Author", "B. Author"],
+    "year": 2024,
+    "venue": "Example Conference",
+    "arxiv": null,
+    "doi": null,
+    "keywords": ["example", "hypothetical"],
+    "research_question": "Whether method M improves metric Y on dataset D.",
+    "objectives": [
+      {
+        "text": "Demonstrate that M reduces the error of the baseline.",
+        "source": {"page": 1, "section": "Introduction", "quote": "we aim to reduce the error", "kind": "paragraph"}
+      }
+    ],
+    "data": [
+      {
+        "name": "Dataset D",
+        "description": "A public benchmark with 60k training and 10k test samples.",
+        "source": {"page": 3, "section": "Experiments", "quote": "60,000 training images and 10,000 test images", "kind": "paragraph"}
+      }
+    ],
+    "methods": [
+      {
+        "name": "Method M",
+        "conditions": "Trained for 90 epochs with learning rate 0.1 and batch size 128.",
+        "source": {"page": 3, "section": "Experiments", "quote": "learning rate of 0.1 and a batch size of 128", "kind": "paragraph"}
+      }
+    ],
+    "key_findings": [
+      {
+        "claim": "Method M lowers the error from 21.5% to 18.3%.",
+        "numbers": [21.5, 18.3],
+        "source": {"page": 5, "section": "Results", "quote": "reduces the error from 21.5% to 18.3%", "kind": "paragraph"}
+      }
+    ],
+    "conclusions": [
+      {
+        "text": "Method M is effective on dataset D and transfers to other tasks.",
+        "source": {"page": 7, "section": "Conclusion", "quote": "our method generalizes to other recognition tasks", "kind": "paragraph"}
+      }
+    ],
+    "limitations": [
+      {
+        "text": "The paper does not report the effect of longer training.",
+        "reported": false,
+        "source": {}
+      }
+    ]
+  },
+  "chapters": [
+    {
+      "heading": "1. Introduction",
+      "level": 1,
+      "page": 1,
+      "purpose": "Motivate the problem and state the contribution.",
+      "key_points": [
+        {"text": "The baseline suffers from a known limitation.", "source": {"page": 1, "quote": "a well-known limitation of the baseline", "kind": "paragraph"}}
+      ],
+      "transition": "Leads into the method in Chapter 2."
+    }
+  ],
+  "knowledge_points": [
+    {
+      "id": "kp01",
+      "term": "Method M",
+      "term_normalized": "method m",
+      "aliases": ["M"],
+      "type": "method",
+      "definition": "The proposed method in the example paper.",
+      "related": [],
+      "source": {"page": 2, "section": "Method", "quote": "we propose Method M", "kind": "paragraph"}
+    }
+  ],
+  "answers": [
+    {
+      "question": "What does the paper claim to improve?",
+      "answer": "It claims to reduce the error of the baseline on dataset D.",
+      "evidence": [
+        {"text": "reduces the error from 21.5% to 18.3%", "source": {"page": 5, "quote": "reduces the error from 21.5% to 18.3%", "kind": "paragraph"}}
+      ],
+      "confidence": "high"
+    }
+  ],
+  "missing": [
+    {"field": "doi", "reason": "not_reported"}
+  ],
+  "uncertainty": [
+    {"item": "limitations.transfer_conditions", "reason": "paper states transfer results but does not list the exact target tasks"}
+  ],
+  "conflicts": [],
+  "change_log": [
+    {"step": "extract_anchors", "note": "example, no real surface used"}
+  ]
+}

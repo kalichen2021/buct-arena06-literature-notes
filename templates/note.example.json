@@ -93,7 +93,8 @@
     {"field": "doi", "reason": "not_reported"}
   ],
   "uncertainty": [
-    {"item": "limitations.transfer_conditions", "reason": "paper states transfer results but does not list the exact target tasks"}
+    {"item": "limitations.transfer_conditions", "reason": "paper states transfer results but does not list the exact target tasks"},
+    {"item": "semantic_review", "reason": "semantic review required: machine validation checks structure and verbatim quotes only, not meaning"}
   ],
   "conflicts": [],
   "change_log": [

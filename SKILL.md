@@ -48,9 +48,9 @@ description: 把一篇科研论文转化为可检索、可比较、可回链原�
 运行确定性提取脚本，得到可引用的页码/区块/章节锚点：
 
 ```bash
-python scripts/extract_anchors.py --pdf <paper.pdf> --out /app/work/reading_surface.json
+python scripts/extract_anchors.py --pdf /input/paper.pdf --out /app/work/reading_surface.json
 # 扫描件/无文字层时加 --ocr，逐页渲染 + pytesseract 识别并回填锚点：
-python scripts/extract_anchors.py --pdf <paper.pdf> --out /app/work/reading_surface.json --ocr --ocr-dpi 200
+python scripts/extract_anchors.py --pdf /input/paper.pdf --out /app/work/reading_surface.json --ocr --ocr-dpi 200
 ```
 
 `reading_surface.json` 含：`sections`（检测到的章节标题）、`figures_tables`（图/表编号与页码）、`references`（编号参考文献）、`pages[].blocks[].{id,page,kind,text,lines}`（按阅读顺序、带坐标与区块 id 的文本块）。
@@ -86,7 +86,7 @@ python scripts/extract_anchors.py --pdf <paper.pdf> --out /app/work/reading_surf
 ```bash
 python scripts/validate_note.py --note /app/work/note.json --surface /app/work/reading_surface.json
 ```
-脚本检查：必填字段、六要素、每个 `source` 是否有正整数 `page` 且含 `quote/block/section/locator` 之一、`quote` 是否能在该页文本中找回。校验失败必须修正后再落盘。
+脚本检查：必填字段、六要素、每个 `source` 是否有正整数 `page` 且含 `quote/block/section/locator` 之一、`quote` 是否能在该页文本中找回；同一对象 `quote` 与 `numbers` 并存时逐个检查数值是否在该页出现，图/表/公式缺 `section` 时尝试从阅读面补全。校验失败必须修正后再落盘。**机器校验不评判语义正确性**，语义仍需人工按第 5 节确认。
 
 ### 第 7 步　落盘
 - 把笔记写入 `/app/output/result.json`：`case_id` + `output_contract` 全部字段（从笔记映射；映射不上的字段如实留空并写入 `missing`）+ `status` + `sources` + `missing` + `uncertainty` + `change_log`。
@@ -114,6 +114,11 @@ python scripts/validate_note.py --note /app/work/note.json --surface /app/work/r
 | `kind` | `paragraph` / `figure` / `table` / `equation` / `reference` |
 
 引用较长的句子时，`quote` 只放能唯一命中的关键片段；转述内容放在 `text`/`claim`/`definition` 字段，不放 `quote`。
+
+**机器可判 vs 人工确认**：
+
+- 机器可判（`validate_note.py`）：结构完整性、正整数 `page`、`block` id 存在、`quote` 逐字回验、`numbers` 是否逐字出现在该页、图/表/公式缺 `section` 时能否补全。
+- 必须人工确认：论断**语义**是否正确、数值与单位是否支撑结论、结论适用范围/局限的推断是否成立。机器通过 ≠ 语义正确；正式笔记的 `uncertainty` 必须保留一条 `semantic review required`（见 `templates/note.example.json`）。
 
 ## 6. 字段字典
 
@@ -208,5 +213,6 @@ python scripts/validate_note.py --note /app/work/note.json --surface /app/work/r
 - [ ] 每条论断都有 `source`，且 `quote` 能逐字回到原文页码？
 - [ ] 数值、变量、方法条件是否逐字引用而非凭记忆改写？
 - [ ] `validate_note.py` 返回 `ok: true`？
+- [ ] 语义正确性已人工复核（机器校验只保证结构 + 逐字回验，不保证含义正确；`uncertainty` 已留 `semantic review required`）？
 - [ ] `result.json` 含 `case_id` + 全部 `output_contract` 字段 + `status` + `sources` + `missing` + `uncertainty` + `change_log`？
 - [ ] 没有把“未报告/无法判断”写成事实？

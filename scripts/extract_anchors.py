@@ -6,8 +6,8 @@ figure/table captions, equation numbers and reference entries. The Agent uses
 these anchors when writing notes so every claim can point back to the paper.
 
 Usage:
-    python extract_anchors.py --pdf paper.pdf --out reading_surface.json
-    python extract_anchors.py --pdf paper.pdf --out reading_surface.json --ocr
+    python extract_anchors.py --pdf /input/paper.pdf --out /app/work/reading_surface.json
+    python extract_anchors.py --pdf /input/paper.pdf --out /app/work/reading_surface.json --ocr
 
 Graceful degradation:
     * PyMuPDF (fitz) is the primary backend.
@@ -23,6 +23,7 @@ import json
 import re
 import sys
 import unicodedata
+from collections import Counter
 
 try:
     import fitz  # PyMuPDF
@@ -31,12 +32,16 @@ except Exception:  # pragma: no cover - environment-dependent
 
 
 def norm(text):
-    """NFKC-normalise and collapse whitespace for deterministic matching."""
+    """NFKC-normalise, collapse whitespace and drop CJK inter-char spaces."""
     if text is None:
         return ""
     text = unicodedata.normalize("NFKC", text or "")
     text = text.replace("\u00a0", " ").replace("\u2009", " ").replace("\u200a", " ")
-    return re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\s+", " ", text).strip()
+    # CJK glyphs extracted as single spans often arrive with spaces between
+    # characters ("自 动 化 学 报"); collapse them for deterministic matching.
+    text = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", text)
+    return text
 
 
 def word_dict(span, page):
@@ -110,12 +115,24 @@ def group_lines_to_blocks(lines, body_median=0.0):
     return blocks
 
 
+def _substantial_words(words):
+    """Count word-like tokens (2+ Latin chars, or any CJK char) for gutters."""
+    n = 0
+    for w in words:
+        t = (w.get("text") or "").strip()
+        if not t:
+            continue
+        if len(t) >= 2 or re.search(r"[\u4e00-\u9fff]", t):
+            n += 1
+    return n
+
+
 def column_spans(page, words):
     """Split x-space into columns by locating vertical whitespace gutters.
 
-    Ported from the proven arena08 parser: count word coverage per x-pixel,
-    threshold against the median, merge thin islands, and keep only gutters
-    that are wide enough. Falls back to a single full-width column.
+    Coverage-histogram gutter detection (ported from arena08), then two guards
+    against figure/table pages: keep at most the two widest gutters, and drop
+    any boundary whose two sides lack enough real text.
     """
     width = float(page.get("width") or page.get("width", 612.0))
     if not words or len(words) < 10:
@@ -154,16 +171,41 @@ def column_spans(page, words):
     cuts = [r for r in merged if (r[1] - r[0]) >= thr]
     if not cuts:
         return [(0.0, width)]
+    # Cap at two gutters => at most three columns; figures/single-char text
+    # produce many spurious gutters and must not be read as N columns.
+    cuts = sorted(cuts, key=lambda r: r[1] - r[0], reverse=True)[:2]
+    cuts = sorted(cuts)
+
+    def valid_cut(r):
+        mid = (r[0] + r[1]) / 2.0
+        left = [w for w in words if float(w["x0"]) < mid]
+        right = [w for w in words if float(w["x0"]) >= mid]
+        return _substantial_words(left) >= 5 and _substantial_words(right) >= 5
+
+    cuts = [r for r in cuts if valid_cut(r)]
+    if not cuts:
+        return [(0.0, width)]
     bounds = [0.0]
-    for a, b in sorted(cuts):
+    for a, b in cuts:
         bounds.append((a + b) / 2.0)
     bounds.append(width)
     spans = []
     for l, h in zip(bounds, bounds[1:]):
-        ws = [w for w in words if l <= w["x0"] < h]
-        if len(ws) >= 2:
+        ws = [w for w in words if l <= float(w["x0"]) < h]
+        if _substantial_words(ws) >= 2:
             spans.append((l, h))
-    return spans or [(0.0, width)]
+    # Drop narrow table/figure sub-columns: a real text column is wide.
+    min_col = max(0.18 * width, 90.0)
+    merged_spans = []
+    for l, h in spans:
+        if merged_spans and (h - l) < min_col:
+            merged_spans[-1] = (merged_spans[-1][0], h)
+        else:
+            merged_spans.append((l, h))
+    if len(merged_spans) > 1 and (merged_spans[0][1] - merged_spans[0][0]) < min_col:
+        merged_spans[1] = (merged_spans[0][0], merged_spans[1][1])
+        merged_spans = merged_spans[1:]
+    return merged_spans if len(merged_spans) > 1 else [(0.0, width)]
 
 
 KNOWN_HEADINGS = {
@@ -188,6 +230,15 @@ FUNCTION_WORDS = {"the", "this", "these", "those", "we", "our", "it", "in",
                   "a", "an", "he", "she", "they", "also", "for", "when",
                   "where", "if", "to", "and", "or", "with", "without"}
 
+# CJK numbered lines that look like headings but are affiliations, page
+# headers/footers or running metadata.
+CJK_NON_HEADING_RE = re.compile(
+    r"大学|学院|研究院|研究所|实验室|有限公司|学报|编辑部|出版社|通讯作者|作者简介|邮编|地址"
+    r"|[卷期]\s*$|第\s*\d+\s*[卷期]|(?:19|20)\d{2}\s*年")
+
+# Chinese reference first line: "1 王天然, ...", "12 张三等…".
+CJK_REF_START_RE = re.compile(r"^\d{1,3}\s*[\.、]?\s*[\u4e00-\u9fff]{2,4}[，,]")
+
 
 def is_heading(text, size, body_median, bold):
     """Conservative heading detection to avoid table cells and author names."""
@@ -197,22 +248,23 @@ def is_heading(text, size, body_median, bold):
     if re.search(r"[.!?。！？;；]\s*$", s):
         return False
     # Numbered section headings: "1. Introduction", "3.1.1 Model",
-    # Chinese "1.1 相关工作", "IV. Results". CJK headings must be short and
-    # free of affiliation-style commas/parentheses.
+    # Chinese "1.1 相关工作", "IV. Results".
     m = re.match(r"^\d+(\.\d+)*\.\s+([A-Z\u4e00-\u9fff])", s)
     if m:
         if re.search(r"[\u4e00-\u9fff]", s):
-            if len(s) <= 30 and not re.search(r"[，,（）()]", s):
-                return True
-        else:
-            first_word = s.split()[1] if len(s.split()) > 1 else ""
-            if first_word.lower() in FUNCTION_WORDS:
-                return False
-            if first_word.lower() in KNOWN_HEADINGS or title_case_words(s) >= 2:
+            if len(s) <= 30 and not re.search(r"[，,（）()]", s) \
+                    and not CJK_NON_HEADING_RE.search(s) \
+                    and not CJK_REF_START_RE.match(s):
                 return True
             return False
+        first_word = s.split()[1] if len(s.split()) > 1 else ""
+        if first_word.lower() in FUNCTION_WORDS:
+            return False
+        if first_word.lower() in KNOWN_HEADINGS or title_case_words(s) >= 2:
+            return True
+        return False
     # English numbered heading without a trailing dot: "1 Introduction",
-    # "3.1 Model Architecture". Exclude footnotes ("10 The responses...").
+    # "3.1 Model Architecture", "5 Training". Exclude footnotes.
     if re.match(r"^\d+(\.\d+)*\s+[A-Z]", s) and not re.search(r"[\u4e00-\u9fff]", s):
         first_word = s.split()[1] if len(s.split()) > 1 else ""
         if first_word.lower() in FUNCTION_WORDS:
@@ -220,16 +272,31 @@ def is_heading(text, size, body_median, bold):
         if first_word.lower() in KNOWN_HEADINGS or title_case_words(s) >= 2 \
                 or (first_word.isupper() and len(s) <= 40):
             return True
+        # Single Title-Case word after the number, visually distinct:
+        # "5 Training", "6 Results", "3.2 Attention".
+        if len(s.split()) <= 2 and first_word and first_word[0].isupper() \
+                and (bold or (size and body_median and size >= body_median * 1.06)):
+            return True
         return False
     # Chinese subsection without a trailing dot: "1.1 基于特征描述…".
     if re.match(r"^\d+(\.\d+)+\s+[\u4e00-\u9fff]", s) and len(s) <= 30 \
-            and not re.search(r"[，,（）()]", s):
+            and not re.search(r"[，,（）()]", s) \
+            and not CJK_NON_HEADING_RE.search(s) \
+            and not CJK_REF_START_RE.match(s):
         return True
     # Chinese top-level heading without a dot: "1 行人检测", "5 结论".
     if re.match(r"^\d{1,2}\s+[\u4e00-\u9fff]", s) and len(s) <= 30 \
-            and not re.search(r"[，,（）()]", s):
+            and not re.search(r"[，,（）()]", s) \
+            and not CJK_NON_HEADING_RE.search(s) \
+            and not CJK_REF_START_RE.match(s):
         return True
-    if re.match(r"^第[一二三四五六七八九十百]+[章节篇部分]\s*\S", s):
+    # Chinese numeral headings: "一、引言", "二、相关工作".
+    if re.match(r"^[一二三四五六七八九十]+[、.]\s*[\u4e00-\u9fff]", s) and len(s) <= 30 \
+            and not CJK_NON_HEADING_RE.search(s):
+        return True
+    # Arabic numeral 第N章/节/部分: "第2章 相关工作".
+    if re.match(r"^第\s*\d+\s*[章节篇部分]\s*[\u4e00-\u9fff]", s) \
+            or re.match(r"^第[一二三四五六七八九十百]+[章节篇部分]\s*\S", s):
         return True
     if re.match(r"^[IVX]+\.\s+[A-Z]", s):
         return True
@@ -244,6 +311,14 @@ def is_heading(text, size, body_median, bold):
            or low.startswith(h + "．") or low.startswith(h + ".")
            for h in KNOWN_HEADINGS):
         if bold or (size and body_median and size >= body_median * 1.06):
+            return True
+    # Bold + larger CJK short line without sentence punctuation: recall for
+    # unnumbered section titles like "引言", "目标视觉检测基本流程".
+    if re.search(r"[\u4e00-\u9fff]", s) and len(s) <= 24 \
+            and not re.search(r"[，,。.！？；、（）()]", s) \
+            and not CJK_NON_HEADING_RE.search(s) \
+            and not CJK_REF_START_RE.match(s):
+        if bold and size and body_median and size >= body_median * 1.06:
             return True
     return False
 
@@ -261,6 +336,11 @@ def classify(text, size, body_median, bold):
         return "caption"
     # Bibliography entries: "[12] K. He, ..." (start with bracket + capital).
     if re.match(r"^\[\d+\]\s*[A-Z]", t) and len(t) > 25:
+        return "reference"
+    # Chinese bibliography entries: "[1] 王天然..." or "1 王天然, ...".
+    if re.match(r"^\[\d+\]\s*[\u4e00-\u9fff]", t):
+        return "reference"
+    if CJK_REF_START_RE.match(t) and len(t) > 12:
         return "reference"
     if re.match(r"^[A-Z][A-Za-z'\-]+,\s+[A-Z]\.", t) and re.search(r"\(\d{4}\)", t) and len(t) > 40:
         return "reference"
@@ -348,8 +428,13 @@ def extract_fitz(path, use_ocr=False, ocr_dpi=200):
     """Extract the reading surface with PyMuPDF, OCR-ing scanned pages."""
     doc = fitz.open(path)
     if doc.needs_pass:
-        doc.close()
-        raise RuntimeError("encrypted_pdf")
+        try:
+            ok = doc.authenticate("")
+        except Exception:
+            ok = 0
+        if not ok:
+            doc.close()
+            raise RuntimeError("encrypted_pdf")
     pages = []
     scanned = []
     ocr_applied = []
@@ -398,16 +483,36 @@ def build_surface(pages):
     sections = []
     figures_tables = []
     references = []
+
+    # Running-header/footer detection: short lines repeated across >=2 pages.
+    short_line_counts = Counter()
+    for pg in pages:
+        seen = set()
+        for line in merge_spans_to_lines(pg["raw_blocks"]):
+            t = norm(line["text"])
+            if t and len(t) <= 40 and t not in seen:
+                seen.add(t)
+                short_line_counts[t] += 1
+    repeated = {t for t, c in short_line_counts.items() if c >= 2}
+
     for pg in pages:
         lines = merge_spans_to_lines(pg["raw_blocks"])
         all_sizes = sorted(l["size"] for l in lines if len(l["text"]) > 40)
-        body_median = all_sizes[len(all_sizes) // 2] if all_sizes else 0.0
-        blocks = group_lines_to_blocks(lines, body_median)
+        line_median = all_sizes[len(all_sizes) // 2] if all_sizes else 0.0
+        blocks = group_lines_to_blocks(lines, line_median)
         spans_col = column_spans(pg, pg["words"])
-        body_sizes = sorted(
-            (b["size"] for b in blocks if len(b["text"]) > 60),
-        )
-        body_median = body_sizes[len(body_sizes) // 2] if body_sizes else 0.0
+        body_sizes = sorted(b["size"] for b in blocks if len(b["text"]) > 60)
+        body_median = body_sizes[len(body_sizes) // 2] if body_sizes else line_median
+        page_h = float(pg.get("height") or 792.0)
+
+        def is_header_footer(b):
+            t = norm(b["text"])
+            if t in repeated:
+                return True
+            mid_y = (b["top"] + b["bottom"]) / 2.0
+            small = bool(b["size"] and body_median and b["size"] < body_median * 0.95)
+            return (mid_y < 0.08 * page_h or mid_y > 0.92 * page_h) \
+                and small and len(t) <= 40
 
         def block_kind(b):
             k = classify(b["text"], b["size"], body_median, b.get("bold", False))
@@ -417,47 +522,67 @@ def build_surface(pages):
                     return "equation"
             return k
 
-        # Column-aware reading order.
-        left_blocks = [b for b in blocks if b["x0"] < spans_col[0][1] + 6]
+        # Column-aware reading order: wide blocks (headings/captions) first,
+        # then each column top-to-bottom.
         if len(spans_col) > 1:
-            right_blocks = [b for b in blocks if b["x0"] >= spans_col[1][0] - 6]
-            wide = [b for b in blocks if b not in left_blocks and b not in right_blocks]
-            ordered = sorted(left_blocks, key=lambda b: b["top"]) + \
-                sorted(right_blocks, key=lambda b: b["top"]) + \
-                sorted(wide, key=lambda b: b["top"])
+            col_blocks = []
+            for (l, h) in spans_col:
+                col_blocks.append([b for b in blocks
+                                   if b["x0"] >= l - 6 and b["x0"] < h + 6])
+            wide = [b for b in blocks if not any(b in c for c in col_blocks)]
+            ordered = sorted(wide, key=lambda b: b["top"])
+            for c in col_blocks:
+                ordered.extend(sorted(c, key=lambda b: b["top"]))
         else:
             ordered = sorted(blocks, key=lambda b: b["top"])
 
+        in_refs = False
         out_blocks = []
         for bi, b in enumerate(ordered):
             bid = f"p{pg['page']}-b{bi}"
+            t_low = norm(b["text"]).lower()
             kind = block_kind(b)
+            if in_refs:
+                if re.search(r"^(致谢|附录|acknowledg|appendix|supplement)", t_low):
+                    in_refs = False
+                else:
+                    kind = "reference"
             heading_text = None
             # A heading line can be glued to the following body line when CJK
             # paragraphs have no vertical gap; recover it from the first line.
-            if kind == "heading":
-                heading_text = b["text"]
-            elif b["lines"]:
-                fl = b["lines"][0]
-                if is_heading(fl["text"], fl["size"], body_median, fl["bold"]):
+            first_line_heading = bool(b["lines"]) and is_heading(
+                b["lines"][0]["text"], b["lines"][0]["size"],
+                body_median, b["lines"][0]["bold"])
+            if kind == "heading" or first_line_heading:
+                if is_header_footer(b):
+                    kind = "other"
+                    heading_text = None
+                else:
+                    heading_text = b["text"] if kind == "heading" else b["lines"][0]["text"]
                     kind = "heading"
-                    heading_text = fl["text"]
             entry = {
                 "id": bid, "page": pg["page"], "kind": kind,
                 "bbox": [b["x0"], b["top"], b["x1"], b["bottom"]],
                 "font_size": round(b["size"], 2),
                 "text": b["text"],
                 "lines": [{
-                    "id": f"{bid}-l{li}", "bbox": [l["x0"], l["top"], l["x1"], l["bottom"]],
+                    "id": f"{bid}-l{li}",
+                    "bbox": [l["x0"], l["top"], l["x1"], l["bottom"]],
                     "text": l["text"],
                 } for li, l in enumerate(b["lines"])],
             }
             out_blocks.append(entry)
             if kind == "heading":
-                # Level: numbered depth, otherwise size-based.
+                if re.match(r"^(参考文献|references|bibliography)\b", t_low):
+                    in_refs = True
+                # Level: visual size first (>=1.15x body = top level), then
+                # number depth, else a sub-level for unnumbered run-in titles.
                 m = re.match(r"^(\d+(\.\d+)*)", heading_text or b["text"])
-                level = m.group(1).count(".") + 1 if m else 1
-                if b["size"] and body_median and b["size"] < body_median * 1.15 and not m:
+                if b["size"] and body_median and b["size"] >= body_median * 1.15:
+                    level = 1
+                elif m:
+                    level = m.group(1).count(".") + 1
+                else:
                     level = 2
                 sections.append({
                     "heading": heading_text or b["text"],
@@ -475,10 +600,21 @@ def build_surface(pages):
                 })
             elif kind == "reference":
                 m = re.match(r"^\[(\d+)\]", b["text"])
-                rid = f"[{m.group(1)}]" if m else None
-                references.append({
-                    "id": rid, "page": pg["page"], "block": bid, "text": b["text"],
-                })
+                if not m:
+                    m = re.match(r"^(\d{1,3})\s*[\.、]?\s*[\u4e00-\u9fff]", b["text"])
+                if m:
+                    references.append({
+                        "id": f"[{m.group(1)}]", "page": pg["page"],
+                        "block": bid, "text": b["text"],
+                    })
+                elif references:
+                    # Wrapped continuation line of the previous reference.
+                    references[-1]["text"] = norm(
+                        references[-1]["text"] + " " + b["text"])
+                else:
+                    references.append({
+                        "id": None, "page": pg["page"], "block": bid, "text": b["text"],
+                    })
         out_pages.append({
             "page": pg["page"], "width": pg["width"], "height": pg["height"],
             "columns": len(spans_col), "blocks": out_blocks,
